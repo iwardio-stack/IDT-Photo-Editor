@@ -172,6 +172,8 @@ private fun EditorScreen(bitmap: Bitmap?, onBack: () -> Unit, onCaption: () -> U
     var logoCorner by remember { mutableStateOf(4) }
     var opacity by remember { mutableFloatStateOf(0.8f) }
     var wmScale by remember { mutableFloatStateOf(0.22f) }
+    var showAiPrompt by remember { mutableStateOf(false) }
+    var aiPrompt by remember { mutableStateOf("") }
     val edited = remember(bitmap, brightness, contrast, saturation, sharpness, before) {
         if (bitmap == null || before) bitmap else processBitmap(bitmap, brightness, contrast, saturation, sharpness)
     }
@@ -193,8 +195,14 @@ private fun EditorScreen(bitmap: Bitmap?, onBack: () -> Unit, onCaption: () -> U
                 }
             }
             Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    EditorAction("4K", Icons.Default.HighQuality, Modifier.weight(1f)) { saveEdited(context, upscaleTo4K(edited ?: bitmap), watermark, logoCorner, opacity, wmScale) }
+                    EditorAction("Colour", Icons.Default.WbSunny, Modifier.weight(1f)) { brightness = 0.06f; contrast = 1.08f; saturation = 1.18f }
+                    EditorAction("Unblur", Icons.Default.CenterFocusStrong, Modifier.weight(1f)) { sharpness = 0.72f }
+                    EditorAction("AI Edit", Icons.Default.AutoFixHigh, Modifier.weight(1f)) { showAiPrompt = true }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    EditorAction("Auto", Icons.Default.AutoFixHigh, Modifier.weight(1f)) { autoMode = true; brightness = 0.08f; contrast = 1.12f; saturation = 1.12f; sharpness = 0.25f }
+                    EditorAction("Auto", Icons.Default.Tune, Modifier.weight(1f)) { autoMode = true; brightness = 0.08f; contrast = 1.12f; saturation = 1.12f; sharpness = 0.25f }
                     EditorAction("Reset", Icons.Default.RestartAlt, Modifier.weight(1f)) { autoMode = false; brightness = 0f; contrast = 1f; saturation = 1f; sharpness = 0f; before = false }
                     EditorAction("Caption", Icons.Default.TextFields, Modifier.weight(1f), onCaption)
                 }
@@ -214,9 +222,29 @@ private fun EditorScreen(bitmap: Bitmap?, onBack: () -> Unit, onCaption: () -> U
                     SliderLine("Opacity", opacity, .1f, 1f, { opacity = it })
                 }
                 Button(onClick = { saveEdited(context, edited ?: bitmap, watermark, logoCorner, opacity, wmScale) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color.Black)) { Text("SAVE HD JPG", fontWeight = FontWeight.Bold) }
+                Button(onClick = { saveEdited(context, upscaleTo4K(edited ?: bitmap), watermark, logoCorner, opacity, wmScale) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = SurfaceDark, contentColor = Lime)) { Text("EXPORT 4K", fontWeight = FontWeight.Bold) }
             }
         }
     }
+    if (showAiPrompt) AiPromptDialog(prompt = aiPrompt, onPromptChange = { aiPrompt = it }, onClose = { showAiPrompt = false })
+}
+
+
+@Composable
+private fun AiPromptDialog(prompt: String, onPromptChange: (String) -> Unit, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = SurfaceDark,
+        title = { Text("AI Photo Edit", color = Lime, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Describe exactly what you want changed. Example: “Make the sky a deeper blue, brighten the foreground and keep the photograph natural. Do not change the scene or any faces.”", color = TextGrey, fontSize = 13.sp)
+                OutlinedTextField(value = prompt, onValueChange = onPromptChange, modifier = Modifier.fillMaxWidth(), minLines = 4, label = { Text("Your editing instructions") })
+                Text("The secure AI editing connection still needs to be configured. Your prompt will not be applied until that service is connected.", color = TextGrey, fontSize = 11.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Lime) } }
+    )
 }
 
 
@@ -303,6 +331,15 @@ private fun captionTemplate(language: String, tone: String, platform: String): S
 private fun loadBitmap(context: Context, uri: Uri): Bitmap? = try { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } } catch (_: Exception) { null }
 private fun loadLogo(context: Context): Bitmap? = try { context.assets.open("idt_logo_transparent.png").use { BitmapFactory.decodeStream(it) } } catch (_: Exception) { try { context.assets.open("idt_logo.png").use { BitmapFactory.decodeStream(it) } } catch (_: Exception) { null } }
 
+
+private fun upscaleTo4K(src: Bitmap): Bitmap {
+    val longest = maxOf(src.width, src.height)
+    if (longest >= 3840) return src
+    val scale = 3840f / longest.toFloat()
+    val width = (src.width * scale).toInt().coerceAtLeast(1)
+    val height = (src.height * scale).toInt().coerceAtLeast(1)
+    return Bitmap.createScaledBitmap(src, width, height, true)
+}
 
 private fun processBitmap(src: Bitmap, brightness: Float, contrast: Float, saturation: Float, sharpness: Float): Bitmap {
     val output = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
