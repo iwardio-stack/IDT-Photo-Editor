@@ -39,12 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.io.InputStream
-import java.io.ByteArrayOutputStream
-import android.util.Base64
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,8 +48,6 @@ private val Bg = Color(0xFF050505)
 private val SurfaceDark = Color(0xFF171717)
 private val BorderDark = Color(0xFF343434)
 private val TextGrey = Color(0xFFAAAAAA)
-private const val SUPABASE_URL = "https://ymcwzlyoxdtogbizlskr.supabase.co"
-private const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltY3d6bHlveGR0b2diaXpsc2tyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxNzI3NDMsImV4cCI6MjExMjc0ODc0M30.DKorqmhqa-8QpQBfvhzoXhqfCXev4EpSmCH82zAMI4c"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,7 +110,7 @@ private fun HomeScreen(
             val cards = listOf(
                 HomeCard("Edit Photo", "Single photo", Icons.Default.AddPhotoAlternate, onSingle),
                 HomeCard("Batch Edit", "Multiple photos", Icons.Default.Collections, onBatch),
-                HomeCard("Auto Enhance", "AI Improve & Restore", Icons.Default.AutoFixHigh, onAuto),
+                HomeCard("Auto Enhance", "One-tap natural enhancement", Icons.Default.AutoFixHigh, onAuto),
                 HomeCard("Caption & Post", "Write for social media", Icons.Default.TextFields, onCaption),
                 HomeCard("Add Watermark", "Add IDT logo to photos", Icons.Default.Brush, onWatermark),
                 HomeCard("My Edits", "Saved photos", Icons.Default.PhotoLibrary, onSaved)
@@ -182,15 +174,7 @@ private fun EditorScreen(bitmap: Bitmap?, onBack: () -> Unit, onCaption: () -> U
     var logoCorner by remember { mutableStateOf(4) }
     var opacity by remember { mutableFloatStateOf(0.8f) }
     var wmScale by remember { mutableFloatStateOf(0.22f) }
-    var showAiPrompt by remember { mutableStateOf(false) }
-    var aiPrompt by remember { mutableStateOf("") }
-    var aiResult by remember(bitmap) { mutableStateOf<Bitmap?>(null) }
-    var aiLoading by remember { mutableStateOf(false) }
-    var aiError by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val edited = remember(bitmap, brightness, contrast, saturation, sharpness, before, aiResult) {
-        if (bitmap == null || before) bitmap else aiResult ?: processBitmap(bitmap, brightness, contrast, saturation, sharpness)
-    }
+    val edited = remember(bitmap, brightness, contrast, saturation, sharpness, before) { if (bitmap == null || before) bitmap else processBitmap(bitmap, brightness, contrast, saturation, sharpness) }
     Column(Modifier.fillMaxSize().background(Bg)) {
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Lime) }
@@ -213,7 +197,7 @@ private fun EditorScreen(bitmap: Bitmap?, onBack: () -> Unit, onCaption: () -> U
                     EditorAction("4K", Icons.Default.HighQuality, Modifier.weight(1f)) { saveEdited(context, upscaleTo4K(edited ?: bitmap), watermark, logoCorner, opacity, wmScale) }
                     EditorAction("Colour", Icons.Default.WbSunny, Modifier.weight(1f)) { brightness = 0.06f; contrast = 1.08f; saturation = 1.18f }
                     EditorAction("Unblur", Icons.Default.CenterFocusStrong, Modifier.weight(1f)) { sharpness = 0.72f }
-                    EditorAction("AI Edit", Icons.Default.AutoFixHigh, Modifier.weight(1f)) { showAiPrompt = true }
+                    EditorAction("Pro Auto", Icons.Default.AutoFixHigh, Modifier.weight(1f)) { if (bitmap != null) { brightness = 0.035f; contrast = 1.10f; saturation = 1.10f; sharpness = 0.18f; before = false } }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     EditorAction("Auto", Icons.Default.Tune, Modifier.weight(1f)) { autoMode = true; brightness = 0.08f; contrast = 1.12f; saturation = 1.12f; sharpness = 0.25f }
@@ -240,77 +224,7 @@ private fun EditorScreen(bitmap: Bitmap?, onBack: () -> Unit, onCaption: () -> U
             }
         }
     }
-    if (showAiPrompt) AiPromptDialog(
-        prompt = aiPrompt,
-        onPromptChange = { aiPrompt = it; aiError = null },
-        loading = aiLoading,
-        error = aiError,
-        onApply = {
-            if (bitmap != null && aiPrompt.isNotBlank() && !aiLoading) {
-                aiLoading = true
-                aiError = null
-                scope.launch {
-                    try {
-                        val result = withContext(Dispatchers.IO) { requestAiPhotoEdit(edited ?: bitmap, aiPrompt) }
-                        aiResult = result
-                        before = false
-                        showAiPrompt = false
-                    } catch (e: Exception) {
-                        aiError = e.message ?: "AI editing failed. Please try again."
-                    } finally {
-                        aiLoading = false
-                    }
-                }
-            }
-        },
-        onClose = { if (!aiLoading) showAiPrompt = false }
-    )
-}
 
-
-@Composable
-private fun AiPromptDialog(
-    prompt: String,
-    onPromptChange: (String) -> Unit,
-    loading: Boolean,
-    error: String?,
-    onApply: () -> Unit,
-    onClose: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = { if (!loading) onClose() },
-        containerColor = SurfaceDark,
-        title = { Text("AI Photo Edit", color = Lime, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Describe exactly what you want changed. Example: “Brighten the foreground, bring out natural colours and keep the photograph realistic. Do not change faces, facial features or identity.”", color = TextGrey, fontSize = 13.sp)
-                OutlinedTextField(
-                    value = prompt,
-                    onValueChange = onPromptChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 4,
-                    label = { Text("Your editing instructions") },
-                    enabled = !loading
-                )
-                if (loading) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(color = Lime, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                        Text("Editing your photo…", color = Lime, fontSize = 12.sp)
-                    }
-                }
-                if (error != null) Text(error, color = Color(0xFFFF7777), fontSize = 12.sp)
-                Text("AI editing needs an internet connection and an OpenAI API key configured by the app owner.", color = TextGrey, fontSize = 11.sp)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onApply, enabled = prompt.isNotBlank() && !loading) {
-                Text(if (loading) "Applying…" else "Apply AI Edit", color = Lime)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onClose, enabled = !loading) { Text("Cancel", color = TextGrey) }
-        }
-    )
 }
 
 
@@ -344,17 +258,34 @@ private fun WatermarkOverlay(corner: Int, scale: Float, opacity: Float) {
 @Composable
 private fun BatchScreen(bitmaps: List<Bitmap>, index: Int, onIndex: (Int) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var enhanced by remember(bitmaps) { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var processing by remember { mutableStateOf(false) }
+    var progress by remember { mutableIntStateOf(0) }
+    val current = enhanced.getOrNull(index) ?: bitmaps.getOrNull(index)
     Column(Modifier.fillMaxSize().background(Bg).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) { IconButton(onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Lime) }; Text("Batch Photos", color = Color.White, fontWeight = FontWeight.Bold) }
-        if (bitmaps.isEmpty()) Text("No photos selected", color = TextGrey)
-        else {
-            Image(bitmaps[index].asImageBitmap(), contentDescription = "Batch preview", modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)))
+        Row(verticalAlignment = Alignment.CenterVertically) { IconButton(onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Lime) }; Text("Batch Enhance", color = Color.White, fontWeight = FontWeight.Bold) }
+        if (current == null) Text("No photos selected", color = TextGrey) else {
+            Image(current.asImageBitmap(), contentDescription = "Batch photo preview", modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)))
             Text("Photo ${index + 1} of ${bitmaps.size}", color = TextGrey, modifier = Modifier.padding(vertical = 12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp) ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onIndex((index - 1).coerceAtLeast(0)) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = SurfaceDark)) { Text("Previous") }
                 Button(onClick = { onIndex((index + 1).coerceAtMost(bitmaps.lastIndex)) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color.Black)) { Text("Next") }
             }
-            Button(onClick = { bitmaps.forEach { saveEdited(context, it, false, 4, 1f, .22f) }; Toast.makeText(context, "Saved selected photos", Toast.LENGTH_SHORT).show() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color.Black)) { Text("SAVE ALL PHOTOS") }
+            if (processing) { LinearProgressIndicator(progress = { progress.toFloat() / bitmaps.size.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth(), color = Lime); Text("Enhancing $progress of ${bitmaps.size} photos…", color = Lime, fontSize = 12.sp) }
+            Button(onClick = {
+                if (!processing && enhanced.isEmpty()) {
+                    processing = true; progress = 0
+                    scope.launch {
+                        val results = mutableListOf<Bitmap>()
+                        bitmaps.forEach { photo -> results.add(withContext(Dispatchers.Default) { autoEnhanceBitmap(photo) }); progress = results.size }
+                        enhanced = results; processing = false
+                        Toast.makeText(context, "All photos enhanced. Review and save them.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }, enabled = !processing && enhanced.isEmpty(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Color.Black)) { Text("ONE-TAP ENHANCE ALL", fontWeight = FontWeight.Bold) }
+            Button(onClick = { enhanced.forEach { saveEdited(context, it, false, 4, 1f, .22f) }; Toast.makeText(context, "Saved ${enhanced.size} enhanced photos to Gallery", Toast.LENGTH_LONG).show() }, enabled = enhanced.isNotEmpty() && !processing, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = SurfaceDark, contentColor = Lime)) { Text("SAVE ALL ENHANCED PHOTOS") }
+            Text("Free offline colour and light adjustments. Original photos are unchanged.", color = TextGrey, fontSize = 11.sp)
         }
     }
 }
@@ -380,45 +311,6 @@ private fun CaptionDialog(onClose: () -> Unit) {
 }
 
 
-
-private fun requestAiPhotoEdit(source: Bitmap, prompt: String): Bitmap {
-    val maxEdge = 2048
-    val scale = minOf(1f, maxEdge.toFloat() / maxOf(source.width, source.height).toFloat())
-    val uploadBitmap = if (scale < 1f) Bitmap.createScaledBitmap(source, (source.width * scale).toInt().coerceAtLeast(1), (source.height * scale).toInt().coerceAtLeast(1), true) else source
-    val bytes = ByteArrayOutputStream().use { out ->
-        uploadBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-        out.toByteArray()
-    }
-    val payload = JSONObject().apply {
-        put("imageBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
-        put("mimeType", "image/jpeg")
-        put("prompt", prompt)
-    }
-    val connection = (URL("$SUPABASE_URL/functions/v1/photo-ai-edit").openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = 30000
-        readTimeout = 180000
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json")
-        setRequestProperty("apikey", SUPABASE_ANON_KEY)
-        setRequestProperty("Authorization", "Bearer $SUPABASE_ANON_KEY")
-    }
-    try {
-        connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        val status = connection.responseCode
-        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-        val responseText = stream.bufferedReader().use { it.readText() }
-        val response = JSONObject(responseText)
-        if (status !in 200..299) throw IllegalStateException(response.optString("error", "AI editing failed (HTTP $status)."))
-        val encoded = response.optString("imageBase64")
-        if (encoded.isBlank()) throw IllegalStateException("The AI service returned an empty image.")
-        val imageBytes = Base64.decode(encoded, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-            ?: throw IllegalStateException("Could not open the edited image.")
-    } finally {
-        connection.disconnect()
-    }
-}
 
 private fun captionTemplate(language: String, tone: String, platform: String): String {
     if (language == "Afrikaans") return when (tone) {
@@ -446,6 +338,8 @@ private fun upscaleTo4K(src: Bitmap): Bitmap {
     val height = (src.height * scale).toInt().coerceAtLeast(1)
     return Bitmap.createScaledBitmap(src, width, height, true)
 }
+
+private fun autoEnhanceBitmap(src: Bitmap): Bitmap = processBitmap(src, 0.035f, 1.10f, 1.10f, 0.18f)
 
 private fun processBitmap(src: Bitmap, brightness: Float, contrast: Float, saturation: Float, sharpness: Float): Bitmap {
     val output = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
