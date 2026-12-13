@@ -40,12 +40,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.InputStream
+import java.io.ByteArrayOutputStream
+import android.util.Base64
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Lime = Color(0xFF76FF00)
 private val Bg = Color(0xFF050505)
 private val SurfaceDark = Color(0xFF171717)
 private val BorderDark = Color(0xFF343434)
 private val TextGrey = Color(0xFFAAAAAA)
+private const val SUPABASE_URL = "https://ymcwzlyoxdtogbizlskr.supabase.co"
+private const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltY3d6bHlveGR0b2diaXpsc2tyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxNzI3NDMsImV4cCI6MjExMjc0ODc0M30.DKorqmhqa-8QpQBfvhzoXhqfCXev4EpSmCH82zAMI4c"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -174,8 +184,12 @@ private fun EditorScreen(bitmap: Bitmap?, onBack: () -> Unit, onCaption: () -> U
     var wmScale by remember { mutableFloatStateOf(0.22f) }
     var showAiPrompt by remember { mutableStateOf(false) }
     var aiPrompt by remember { mutableStateOf("") }
-    val edited = remember(bitmap, brightness, contrast, saturation, sharpness, before) {
-        if (bitmap == null || before) bitmap else processBitmap(bitmap, brightness, contrast, saturation, sharpness)
+    var aiResult by remember(bitmap) { mutableStateOf<Bitmap?>(null) }
+    var aiLoading by remember { mutableStateOf(false) }
+    var aiError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val edited = remember(bitmap, brightness, contrast, saturation, sharpness, before, aiResult) {
+        if (bitmap == null || before) bitmap else aiResult ?: processBitmap(bitmap, brightness, contrast, saturation, sharpness)
     }
     Column(Modifier.fillMaxSize().background(Bg)) {
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -226,24 +240,76 @@ private fun EditorScreen(bitmap: Bitmap?, onBack: () -> Unit, onCaption: () -> U
             }
         }
     }
-    if (showAiPrompt) AiPromptDialog(prompt = aiPrompt, onPromptChange = { aiPrompt = it }, onClose = { showAiPrompt = false })
+    if (showAiPrompt) AiPromptDialog(
+        prompt = aiPrompt,
+        onPromptChange = { aiPrompt = it; aiError = null },
+        loading = aiLoading,
+        error = aiError,
+        onApply = {
+            if (bitmap != null && aiPrompt.isNotBlank() && !aiLoading) {
+                aiLoading = true
+                aiError = null
+                scope.launch {
+                    try {
+                        val result = withContext(Dispatchers.IO) { requestAiPhotoEdit(edited ?: bitmap, aiPrompt) }
+                        aiResult = result
+                        before = false
+                        showAiPrompt = false
+                    } catch (e: Exception) {
+                        aiError = e.message ?: "AI editing failed. Please try again."
+                    } finally {
+                        aiLoading = false
+                    }
+                }
+            }
+        },
+        onClose = { if (!aiLoading) showAiPrompt = false }
+    )
 }
 
 
 @Composable
-private fun AiPromptDialog(prompt: String, onPromptChange: (String) -> Unit, onClose: () -> Unit) {
+private fun AiPromptDialog(
+    prompt: String,
+    onPromptChange: (String) -> Unit,
+    loading: Boolean,
+    error: String?,
+    onApply: () -> Unit,
+    onClose: () -> Unit
+) {
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = { if (!loading) onClose() },
         containerColor = SurfaceDark,
         title = { Text("AI Photo Edit", color = Lime, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Describe exactly what you want changed. Example: “Make the sky a deeper blue, brighten the foreground and keep the photograph natural. Do not change the scene or any faces.”", color = TextGrey, fontSize = 13.sp)
-                OutlinedTextField(value = prompt, onValueChange = onPromptChange, modifier = Modifier.fillMaxWidth(), minLines = 4, label = { Text("Your editing instructions") })
-                Text("The secure AI editing connection still needs to be configured. Your prompt will not be applied until that service is connected.", color = TextGrey, fontSize = 11.sp)
+                Text("Describe exactly what you want changed. Example: “Brighten the foreground, bring out natural colours and keep the photograph realistic. Do not change faces, facial features or identity.”", color = TextGrey, fontSize = 13.sp)
+                OutlinedTextField(
+                    value = prompt,
+                    onValueChange = onPromptChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 4,
+                    label = { Text("Your editing instructions") },
+                    enabled = !loading
+                )
+                if (loading) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(color = Lime, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Text("Editing your photo…", color = Lime, fontSize = 12.sp)
+                    }
+                }
+                if (error != null) Text(error, color = Color(0xFFFF7777), fontSize = 12.sp)
+                Text("AI editing needs an internet connection and an OpenAI API key configured by the app owner.", color = TextGrey, fontSize = 11.sp)
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Lime) } }
+        confirmButton = {
+            TextButton(onClick = onApply, enabled = prompt.isNotBlank() && !loading) {
+                Text(if (loading) "Applying…" else "Apply AI Edit", color = Lime)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose, enabled = !loading) { Text("Cancel", color = TextGrey) }
+        }
     )
 }
 
@@ -313,6 +379,46 @@ private fun CaptionDialog(onClose: () -> Unit) {
     }, confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Lime) } })
 }
 
+
+
+private fun requestAiPhotoEdit(source: Bitmap, prompt: String): Bitmap {
+    val maxEdge = 2048
+    val scale = minOf(1f, maxEdge.toFloat() / maxOf(source.width, source.height).toFloat())
+    val uploadBitmap = if (scale < 1f) Bitmap.createScaledBitmap(source, (source.width * scale).toInt().coerceAtLeast(1), (source.height * scale).toInt().coerceAtLeast(1), true) else source
+    val bytes = ByteArrayOutputStream().use { out ->
+        uploadBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        out.toByteArray()
+    }
+    val payload = JSONObject().apply {
+        put("imageBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        put("mimeType", "image/jpeg")
+        put("prompt", prompt)
+    }
+    val connection = (URL("$SUPABASE_URL/functions/v1/photo-ai-edit").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = 30000
+        readTimeout = 180000
+        doOutput = true
+        setRequestProperty("Content-Type", "application/json")
+        setRequestProperty("apikey", SUPABASE_ANON_KEY)
+        setRequestProperty("Authorization", "Bearer $SUPABASE_ANON_KEY")
+    }
+    try {
+        connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val status = connection.responseCode
+        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+        val responseText = stream.bufferedReader().use { it.readText() }
+        val response = JSONObject(responseText)
+        if (status !in 200..299) throw IllegalStateException(response.optString("error", "AI editing failed (HTTP $status)."))
+        val encoded = response.optString("imageBase64")
+        if (encoded.isBlank()) throw IllegalStateException("The AI service returned an empty image.")
+        val imageBytes = Base64.decode(encoded, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            ?: throw IllegalStateException("Could not open the edited image.")
+    } finally {
+        connection.disconnect()
+    }
+}
 
 private fun captionTemplate(language: String, tone: String, platform: String): String {
     if (language == "Afrikaans") return when (tone) {
